@@ -79,13 +79,13 @@ When using `get_changes` or `filter_changes` with the `query` parameter, **the q
 
 ## Transport Modes
 
-The server supports three transport modes:
+The server supports three transport modes to accommodate different deployment scenarios:
 
-| Transport | Use Case | Authentication |
-|-----------|----------|----------------|
-| `stdio` | Local development, Claude Desktop | None (local only) |
-| `http` | Production, Azure AI Foundry, cloud services | API key required |
-| `sse` | Legacy HTTP/SSE clients | API key required |
+| Transport | Use Case | Authentication | Protocol |
+|-----------|----------|----------------|----------|
+| `stdio` | Local development, Claude Desktop, CLI tools | None (local only) | Standard I/O |
+| `http` | Production, Azure AI Foundry, cloud services | API key required | Streamable HTTP |
+| `sse` | Legacy clients, real-time streaming | API key required | Server-Sent Events |
 
 ## Getting Started
 
@@ -101,75 +101,142 @@ npx -y @smithery/cli install @effytech/freshservice_mcp --client claude
 
 - A Freshservice account (sign up at [freshservice.com](https://www.freshservice.com))
 - Freshservice API key
-- `uvx` installed (`pip install uv` or `brew install uv`)
-- For HTTP transport: A secure API key for MCP authentication
+- Python 3.13+ or `uvx` installed (`pip install uv` or `brew install uv`)
+- For HTTP/SSE transport: A secure API key for MCP authentication
 
-### Configuration
+### Freshservice API Key Setup
 
 1. Generate your Freshservice API key from the admin panel:
    - Navigate to Profile Settings → API Settings
    - Copy your API key for configuration
 
-2. Set up your domain and authentication details as shown below
+2. Set up your domain and authentication details as shown in the transport sections below
 
-### Usage with Claude Desktop (stdio transport)
+## Environment Variables
 
-1. Install Claude Desktop from the [official website](https://claude.ai/desktop)
-2. Add the following configuration to your `claude_desktop_config.json`:
-
-```json
-"mcpServers": {
-  "freshservice-mcp": {
-    "command": "uvx",
-    "args": [
-        "freshservice-mcp"
-    ],
-    "env": {
-      "FRESHSERVICE_APIKEY": "<YOUR_FRESHSERVICE_APIKEY>",
-      "FRESHSERVICE_DOMAIN": "<YOUR_FRESHSERVICE_DOMAIN>",
-      "MCP_TRANSPORT": "stdio"
-    }
-  }
-}
-```
-**Important**: Replace `<YOUR_FRESHSERVICE_APIKEY>` with your actual API key and `<YOUR_FRESHSERVICE_DOMAIN>` with your domain (e.g., `yourcompany.freshservice.com`)
-
-## HTTP Transport (Production Deployment)
-
-For production deployments with Azure AI Foundry, cloud services, or any HTTP-based MCP client, use the HTTP transport mode.
-
-### Environment Variables
+All transport modes use these common environment variables:
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `FRESHSERVICE_DOMAIN` | Yes | - | Your Freshservice domain (e.g., `company.freshservice.com`) |
 | `FRESHSERVICE_APIKEY` | Yes | - | Your Freshservice API key |
-| `MCP_API_KEY` | Yes* | - | API key for authenticating MCP HTTP requests |
 | `MCP_TRANSPORT` | No | `http` | Transport type: `stdio`, `http`, or `sse` |
+
+Additional variables for HTTP/SSE transports:
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `MCP_API_KEY` | Yes* | - | API key for authenticating MCP HTTP requests |
 | `MCP_HOST` | No | `0.0.0.0` | Host to bind the HTTP server to |
 | `MCP_PORT` | No | `8000` | Port for the HTTP server |
-| `MCP_CORS_ORIGINS` | No | `*` | Allowed CORS origins (comma-separated) |
+| `MCP_CORS_ORIGINS` | No | `*` | Allowed CORS origins (use specific domains in production) |
 
 *Required for production security. The server will warn if not set.
 
-### Running with HTTP Transport
+---
+
+## STDIO Transport (Local Development)
+
+The stdio transport uses standard input/output for communication. This is ideal for local development and integration with desktop applications like Claude Desktop.
+
+### When to Use STDIO
+
+- Local development and testing
+- Claude Desktop integration
+- CLI-based MCP clients
+- Single-user scenarios where network access isn't needed
+
+### Claude Desktop Configuration
+
+1. Install Claude Desktop from the [official website](https://claude.ai/desktop)
+2. Locate your configuration file:
+   - **macOS**: `~/Library/Application Support/Claude/claude_desktop_config.json`
+   - **Windows**: `%APPDATA%\Claude\claude_desktop_config.json`
+   - **Linux**: `~/.config/Claude/claude_desktop_config.json`
+
+3. Add the following configuration:
+
+```json
+{
+  "mcpServers": {
+    "freshservice-mcp": {
+      "command": "uvx",
+      "args": ["freshservice-mcp"],
+      "env": {
+        "FRESHSERVICE_APIKEY": "<YOUR_FRESHSERVICE_APIKEY>",
+        "FRESHSERVICE_DOMAIN": "<YOUR_FRESHSERVICE_DOMAIN>",
+        "MCP_TRANSPORT": "stdio"
+      }
+    }
+  }
+}
+```
+
+### Running STDIO Manually
+
+**Using uvx:**
+```bash
+export FRESHSERVICE_DOMAIN="yourcompany.freshservice.com"
+export FRESHSERVICE_APIKEY="your-freshservice-api-key"
+export MCP_TRANSPORT="stdio"
+
+uvx freshservice-mcp
+```
 
 **Using Python directly:**
+```bash
+export FRESHSERVICE_DOMAIN="yourcompany.freshservice.com"
+export FRESHSERVICE_APIKEY="your-freshservice-api-key"
+export MCP_TRANSPORT="stdio"
 
+python -m freshservice_mcp.server
+```
+
+### Testing STDIO with MCP Inspector
+
+```bash
+# Install and run the MCP Inspector
+npx -y @modelcontextprotocol/inspector
+
+# In another terminal, the inspector will connect to your stdio server
+```
+
+---
+
+## HTTP Transport (Production Deployment)
+
+The HTTP transport uses the Streamable HTTP protocol, which is the recommended transport for production deployments. It provides a stateless, scalable architecture suitable for cloud services.
+
+### When to Use HTTP
+
+- Production deployments
+- Azure AI Foundry integration
+- Cloud-hosted MCP services
+- Multi-user or multi-tenant scenarios
+- Kubernetes/container orchestration
+- Load-balanced deployments
+
+### Running HTTP Transport
+
+**Using Python directly:**
 ```bash
 export FRESHSERVICE_DOMAIN="yourcompany.freshservice.com"
 export FRESHSERVICE_APIKEY="your-freshservice-api-key"
 export MCP_API_KEY="your-secure-mcp-api-key"
 export MCP_TRANSPORT="http"
+export MCP_HOST="0.0.0.0"
 export MCP_PORT="8000"
 
 python -m freshservice_mcp.server
 ```
 
 **Using uvx:**
-
 ```bash
-MCP_TRANSPORT=http MCP_API_KEY=your-api-key uvx freshservice-mcp
+FRESHSERVICE_DOMAIN="yourcompany.freshservice.com" \
+FRESHSERVICE_APIKEY="your-api-key" \
+MCP_TRANSPORT=http \
+MCP_API_KEY="your-secure-key" \
+uvx freshservice-mcp
 ```
 
 ### Docker Deployment
@@ -193,6 +260,8 @@ docker run -d \
 
 ### Docker Compose
 
+Create a `docker-compose.yml` file:
+
 ```yaml
 version: '3.8'
 services:
@@ -207,40 +276,70 @@ services:
       - MCP_TRANSPORT=http
       - MCP_HOST=0.0.0.0
       - MCP_PORT=8000
+      - MCP_CORS_ORIGINS=${MCP_CORS_ORIGINS:-*}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 30s
       timeout: 10s
       retries: 3
+    restart: unless-stopped
+```
+
+Create a `.env` file for secrets:
+
+```bash
+FRESHSERVICE_APIKEY=your-freshservice-api-key
+MCP_API_KEY=your-secure-mcp-api-key
+MCP_CORS_ORIGINS=https://your-allowed-domain.com
+```
+
+Run with:
+```bash
+docker-compose up -d
 ```
 
 ### HTTP Endpoints
 
-When running in HTTP mode, the following endpoints are available:
+| Endpoint | Auth Required | Description |
+|----------|---------------|-------------|
+| `/mcp` | Yes | Main MCP protocol endpoint |
+| `/sse` | Yes | SSE endpoint (when using SSE transport) |
+| `/health` | No | Health check - returns `{"status": "healthy"}` |
+| `/ready` | No | Readiness check - validates Freshservice credentials |
+| `/` | No | Root endpoint |
 
-| Endpoint | Description |
-|----------|-------------|
-| `/mcp` | Main MCP protocol endpoint |
-| `/health` | Health check endpoint (no auth required) |
-| `/ready` | Readiness check (validates Freshservice credentials) |
+### HTTP Authentication
 
-### Authentication
-
-HTTP requests must include authentication via one of these methods:
+All requests to protected endpoints must include authentication:
 
 **Bearer Token (Recommended):**
-```
-Authorization: Bearer your-mcp-api-key
+```bash
+curl -H "Authorization: Bearer your-mcp-api-key" http://localhost:8000/mcp
 ```
 
 **X-API-Key Header:**
+```bash
+curl -H "X-API-Key: your-mcp-api-key" http://localhost:8000/mcp
 ```
-X-API-Key: your-mcp-api-key
+
+### Connecting HTTP Clients
+
+**Python Client Example:**
+```python
+from mcp import Client
+from mcp.client.streamable_http import StreamableHttpTransport
+
+transport = StreamableHttpTransport(
+    url="http://localhost:8000/mcp",
+    headers={"Authorization": "Bearer your-mcp-api-key"}
+)
+
+async with Client(transport) as client:
+    # Use the client
+    tools = await client.list_tools()
 ```
 
 ### Azure AI Foundry Integration
-
-To connect Azure AI Foundry to your Freshservice MCP server:
 
 1. Deploy the MCP server with HTTP transport (see Docker deployment above)
 2. Ensure the server is accessible from Azure (use a public endpoint or Azure Private Link)
@@ -254,16 +353,125 @@ To connect Azure AI Foundry to your Freshservice MCP server:
 - Use Azure Key Vault for storing API keys
 - Consider Azure Private Endpoints for internal access
 
-### Production Security Checklist
+---
+
+## SSE Transport (Server-Sent Events)
+
+The SSE transport uses Server-Sent Events over HTTP, providing real-time streaming capabilities. This is useful for clients that prefer or require the SSE protocol.
+
+### When to Use SSE
+
+- Legacy MCP clients that only support SSE
+- Applications requiring server-push capabilities
+- Browser-based clients using EventSource API
+- Real-time streaming scenarios
+
+### Running SSE Transport
+
+**Using Python directly:**
+```bash
+export FRESHSERVICE_DOMAIN="yourcompany.freshservice.com"
+export FRESHSERVICE_APIKEY="your-freshservice-api-key"
+export MCP_API_KEY="your-secure-mcp-api-key"
+export MCP_TRANSPORT="sse"
+export MCP_HOST="0.0.0.0"
+export MCP_PORT="8000"
+
+python -m freshservice_mcp.server
+```
+
+**Using uvx:**
+```bash
+FRESHSERVICE_DOMAIN="yourcompany.freshservice.com" \
+FRESHSERVICE_APIKEY="your-api-key" \
+MCP_TRANSPORT=sse \
+MCP_API_KEY="your-secure-key" \
+uvx freshservice-mcp
+```
+
+### Docker with SSE
+
+```bash
+docker run -d \
+  --name freshservice-mcp-sse \
+  -p 8000:8000 \
+  -e FRESHSERVICE_DOMAIN="yourcompany.freshservice.com" \
+  -e FRESHSERVICE_APIKEY="your-freshservice-api-key" \
+  -e MCP_API_KEY="your-secure-mcp-api-key" \
+  -e MCP_TRANSPORT="sse" \
+  freshservice-mcp
+```
+
+### SSE Endpoints
+
+| Endpoint | Auth Required | Description |
+|----------|---------------|-------------|
+| `/sse` | Yes | SSE streaming endpoint |
+| `/health` | No | Health check |
+| `/ready` | No | Readiness check |
+
+### Connecting SSE Clients
+
+**Python Client Example:**
+```python
+from mcp import Client
+from mcp.client.sse import SSETransport
+
+transport = SSETransport(
+    url="http://localhost:8000/sse",
+    headers={"Authorization": "Bearer your-mcp-api-key"}
+)
+
+async with Client(transport) as client:
+    tools = await client.list_tools()
+```
+
+**JavaScript/Browser Example:**
+```javascript
+const eventSource = new EventSource(
+  'http://localhost:8000/sse',
+  {
+    headers: {
+      'Authorization': 'Bearer your-mcp-api-key'
+    }
+  }
+);
+
+eventSource.onmessage = (event) => {
+  console.log('Received:', JSON.parse(event.data));
+};
+```
+
+---
+
+## Transport Comparison
+
+| Feature | STDIO | HTTP | SSE |
+|---------|-------|------|-----|
+| Network Access | No | Yes | Yes |
+| Authentication | N/A | API Key | API Key |
+| Scalability | Single process | Horizontal | Horizontal |
+| Load Balancing | N/A | Yes | Yes (sticky sessions) |
+| Container Ready | Limited | Yes | Yes |
+| Real-time Streaming | Yes | Request/Response | Yes |
+| Browser Support | No | Yes | Yes |
+| Firewall Friendly | N/A | Yes | Yes |
+| Best For | Local dev | Production | Streaming clients |
+
+---
+
+## Production Security Checklist
 
 - [ ] Set a strong, unique `MCP_API_KEY` (minimum 32 characters recommended)
 - [ ] Use HTTPS in production (via reverse proxy or load balancer)
-- [ ] Restrict `MCP_CORS_ORIGINS` to trusted domains
+- [ ] Restrict `MCP_CORS_ORIGINS` to trusted domains only
 - [ ] Run container as non-root user (default in provided Dockerfile)
 - [ ] Store secrets in a secrets manager (Azure Key Vault, AWS Secrets Manager, etc.)
 - [ ] Monitor `/health` and `/ready` endpoints for availability
 - [ ] Set up log aggregation for audit trails
 - [ ] Configure network policies to restrict access
+- [ ] Enable rate limiting at the load balancer level
+- [ ] Regularly rotate API keys
 
 ## Example Operations
 
