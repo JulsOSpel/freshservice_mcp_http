@@ -1,31 +1,51 @@
 # Smithery configuration file: https://smithery.ai/docs/config#smitheryyaml
 
+# HTTP transport configuration (recommended for Azure AI Foundry and production use)
 startCommand:
-  type: stdio
+  type: http
   configSchema:
     # JSON Schema defining the configuration options for the MCP.
     type: object
     required:
       - freshserviceApiKey
       - freshserviceDomain
+      - mcpApiKey
     properties:
       freshserviceApiKey:
         type: string
-        description: Freshservice API key
+        description: Freshservice API key for accessing Freshservice REST API
       freshserviceDomain:
         type: string
         description: Freshservice domain, e.g., yourcompany.freshservice.com
+      mcpApiKey:
+        type: string
+        description: API key for authenticating MCP HTTP requests (required for production security)
+      mcpPort:
+        type: integer
+        description: Port to run the HTTP server on (default 8000)
+        default: 8000
+      mcpCorsOrigins:
+        type: string
+        description: Allowed CORS origins (default '*')
+        default: "*"
   commandFunction:
-    # A JS function that produces the CLI command based on the given config to start the MCP on stdio.
+    # A JS function that produces the CLI command based on the given config to start the MCP on HTTP.
     |-
     (config) => ({
       command: 'python',
       args: ['-m', 'freshservice_mcp.server'],
       env: {
         FRESHSERVICE_APIKEY: config.freshserviceApiKey,
-        FRESHSERVICE_DOMAIN: config.freshserviceDomain
+        FRESHSERVICE_DOMAIN: config.freshserviceDomain,
+        MCP_API_KEY: config.mcpApiKey,
+        MCP_TRANSPORT: 'http',
+        MCP_HOST: '0.0.0.0',
+        MCP_PORT: String(config.mcpPort || 8000),
+        MCP_CORS_ORIGINS: config.mcpCorsOrigins || '*'
       }
     })
   exampleConfig:
     freshserviceApiKey: abcd1234efgh5678
     freshserviceDomain: examplecompany.freshservice.com
+    mcpApiKey: your-secure-api-key-here
+    mcpPort: 8000

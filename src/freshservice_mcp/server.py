@@ -1,22 +1,115 @@
 import os
-import re   
+import re
 import httpx
 import logging
 import base64
 import json
+import secrets
 import urllib.parse
 from typing import Optional, Dict, Union, Any, List
-from mcp.server.fastmcp import FastMCP 
+from mcp.server.fastmcp import FastMCP
 from enum import IntEnum, Enum
-from pydantic import BaseModel, Field 
+from pydantic import BaseModel, Field
+from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Mount
 
 
-from dotenv import load_dotenv 
+from dotenv import load_dotenv
 load_dotenv()
 
 
 # Set up logging
 logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+
+# HTTP Transport Configuration
+MCP_API_KEY = os.getenv("MCP_API_KEY")
+MCP_HOST = os.getenv("MCP_HOST", "0.0.0.0")
+MCP_PORT = int(os.getenv("MCP_PORT", "8000"))
+MCP_TRANSPORT = os.getenv("MCP_TRANSPORT", "http")  # Options: http, sse, stdio
+
+
+class APIKeyAuthMiddleware(BaseHTTPMiddleware):
+    """
+    Middleware for API key authentication.
+
+    Validates requests using either:
+    - Authorization: Bearer <api_key> header
+    - X-API-Key: <api_key> header
+
+    For production use with Azure AI Foundry and other services.
+    """
+
+    # Paths that don't require authentication (health checks, etc.)
+    EXEMPT_PATHS = {"/health", "/ready", "/"}
+
+    async def dispatch(self, request: Request, call_next):
+        # Skip auth for exempt paths
+        if request.url.path in self.EXEMPT_PATHS:
+            return await call_next(request)
+
+        # Skip auth for OPTIONS requests (CORS preflight)
+        if request.method == "OPTIONS":
+            return await call_next(request)
+
+        # Check if API key is configured
+        if not MCP_API_KEY:
+            logger.warning("MCP_API_KEY not configured - authentication disabled")
+            return await call_next(request)
+
+        # Extract API key from headers
+        api_key = None
+
+        # Check Authorization header (Bearer token)
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header.startswith("Bearer "):
+            api_key = auth_header[7:]  # Remove "Bearer " prefix
+
+        # Check X-API-Key header as fallback
+        if not api_key:
+            api_key = request.headers.get("X-API-Key")
+
+        # Validate API key using constant-time comparison to prevent timing attacks
+        if not api_key or not secrets.compare_digest(api_key, MCP_API_KEY):
+            logger.warning(f"Unauthorized request from {request.client.host if request.client else 'unknown'}")
+            return JSONResponse(
+                status_code=401,
+                content={"error": "Unauthorized", "message": "Invalid or missing API key"}
+            )
+
+        return await call_next(request)
+
+
+class CORSMiddleware(BaseHTTPMiddleware):
+    """
+    CORS middleware for cross-origin requests.
+
+    Configurable via environment variables for production security.
+    """
+
+    def __init__(self, app, allowed_origins: str = "*"):
+        super().__init__(app)
+        self.allowed_origins = os.getenv("MCP_CORS_ORIGINS", allowed_origins)
+
+    async def dispatch(self, request: Request, call_next):
+        # Handle preflight requests
+        if request.method == "OPTIONS":
+            response = JSONResponse(content={})
+            response.headers["Access-Control-Allow-Origin"] = self.allowed_origins
+            response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
+            response.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type, X-API-Key"
+            response.headers["Access-Control-Max-Age"] = "86400"
+            return response
+
+        response = await call_next(request)
+        response.headers["Access-Control-Allow-Origin"] = self.allowed_origins
+        response.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type, X-API-Key"
+        return response
 
 
 # Create MCP INSTANCE
@@ -3239,9 +3332,108 @@ def get_auth_headers():
         "Content-Type": "application/json"
     }
 
+
+def create_app_with_auth() -> Starlette:
+    """
+    Create a Starlette application with authentication and CORS middleware.
+
+    This is used for HTTP/SSE transport modes to add security layers.
+    """
+    # Get the underlying Starlette app from FastMCP
+    if MCP_TRANSPORT == "sse":
+        mcp_app = mcp.sse_app()
+    else:
+        mcp_app = mcp.http_app()
+
+    # Create the main app with middleware
+    app = Starlette(
+        routes=[
+            Mount("/", app=mcp_app),
+        ],
+        middleware=[
+            Middleware(CORSMiddleware),
+            Middleware(APIKeyAuthMiddleware),
+        ],
+    )
+
+    # Add health check endpoint
+    @app.route("/health")
+    async def health_check(request):
+        return JSONResponse({"status": "healthy", "service": "freshservice_mcp"})
+
+    @app.route("/ready")
+    async def ready_check(request):
+        # Check if Freshservice credentials are configured
+        if not FRESHSERVICE_DOMAIN or not FRESHSERVICE_APIKEY:
+            return JSONResponse(
+                status_code=503,
+                content={"status": "not_ready", "message": "Freshservice credentials not configured"}
+            )
+        return JSONResponse({"status": "ready", "service": "freshservice_mcp"})
+
+    return app
+
+
 def main():
-    logging.info("Starting Freshservice MCP server")
-    mcp.run(transport='stdio')
+    """
+    Main entry point for the Freshservice MCP server.
+
+    Supports three transport modes:
+    - stdio: Standard I/O transport (default for local development)
+    - sse: Server-Sent Events over HTTP (legacy HTTP transport)
+    - http: Streamable HTTP transport (recommended for production)
+
+    Environment Variables:
+    - MCP_TRANSPORT: Transport type (stdio, sse, http). Default: http
+    - MCP_HOST: Host to bind to. Default: 0.0.0.0
+    - MCP_PORT: Port to listen on. Default: 8000
+    - MCP_API_KEY: API key for authentication. Required for http/sse transport.
+    - MCP_CORS_ORIGINS: Allowed CORS origins. Default: *
+    - FRESHSERVICE_DOMAIN: Freshservice domain (e.g., company.freshservice.com)
+    - FRESHSERVICE_APIKEY: Freshservice API key
+    """
+    logger.info(f"Starting Freshservice MCP server with {MCP_TRANSPORT} transport")
+
+    # Validate Freshservice credentials
+    if not FRESHSERVICE_DOMAIN:
+        logger.warning("FRESHSERVICE_DOMAIN not set - API calls will fail")
+    if not FRESHSERVICE_APIKEY:
+        logger.warning("FRESHSERVICE_APIKEY not set - API calls will fail")
+
+    if MCP_TRANSPORT == "stdio":
+        # Standard I/O transport - for local development and CLI tools
+        logger.info("Using stdio transport")
+        mcp.run(transport='stdio')
+
+    elif MCP_TRANSPORT in ("http", "sse"):
+        # HTTP-based transports with authentication middleware
+        import uvicorn
+
+        if not MCP_API_KEY:
+            logger.warning(
+                "MCP_API_KEY not set - HTTP endpoint will be unprotected! "
+                "This is NOT recommended for production use."
+            )
+
+        logger.info(f"Starting HTTP server on {MCP_HOST}:{MCP_PORT}")
+        logger.info(f"MCP endpoint: http://{MCP_HOST}:{MCP_PORT}/mcp")
+        logger.info(f"Health check: http://{MCP_HOST}:{MCP_PORT}/health")
+
+        # Create app with auth middleware and run with uvicorn
+        app = create_app_with_auth()
+        uvicorn.run(
+            app,
+            host=MCP_HOST,
+            port=MCP_PORT,
+            log_level="info",
+            access_log=True,
+        )
+
+    else:
+        logger.error(f"Unknown transport type: {MCP_TRANSPORT}")
+        logger.error("Supported transports: stdio, http, sse")
+        raise ValueError(f"Unknown transport type: {MCP_TRANSPORT}")
+
 
 if __name__ == "__main__":
     main()

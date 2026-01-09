@@ -12,6 +12,7 @@ A powerful MCP (Model Context Protocol) server implementation that seamlessly in
 - **AI Model Compatibility**: Enables Claude and other AI models to execute service desk operations through Freshservice
 - **Automated ITSM Management**: Efficiently handle ticket creation, updates, responses, and asset management
 - **Workflow Acceleration**: Reduce manual intervention in routine IT service tasks
+- **HTTP Transport Support**: Production-ready HTTP transport with API key authentication for Azure AI Foundry and other cloud services
 
 ## Supported Freshservice Modules
 
@@ -62,19 +63,29 @@ The server provides a comprehensive toolkit for Freshservice operations:
 | `get_change_tasks` | Get tasks for a change | `change_id` |
 | `create_change_note` | Add note to change | `change_id`, `body` |
 
-#### 🚨 Important: Query Syntax for Filtering
+#### Important: Query Syntax for Filtering
 
 When using `get_changes` or `filter_changes` with the `query` parameter, **the query string must be wrapped in double quotes** for the Freshservice API to work correctly:
 
-✅ **CORRECT**: `"status:3"`, `"approval_status:1 AND status:<6"`  
-❌ **WRONG**: `status:3` (will cause 500 Internal Server Error)
+**CORRECT**: `"status:3"`, `"approval_status:1 AND status:<6"`
+**WRONG**: `status:3` (will cause 500 Internal Server Error)
 
 **Common Query Examples:**
 - `"status:3"` - Changes awaiting approval
-- `"approval_status:1"` - Approved changes  
+- `"approval_status:1"` - Approved changes
 - `"approval_status:1 AND status:<6"` - Approved changes that are not closed
 - `"planned_start_date:>'2025-07-14'"` - Changes starting after specific date
 - `"status:3 AND priority:1"` - High priority changes awaiting approval
+
+## Transport Modes
+
+The server supports three transport modes:
+
+| Transport | Use Case | Authentication |
+|-----------|----------|----------------|
+| `stdio` | Local development, Claude Desktop | None (local only) |
+| `http` | Production, Azure AI Foundry, cloud services | API key required |
+| `sse` | Legacy HTTP/SSE clients | API key required |
 
 ## Getting Started
 
@@ -91,6 +102,7 @@ npx -y @smithery/cli install @effytech/freshservice_mcp --client claude
 - A Freshservice account (sign up at [freshservice.com](https://www.freshservice.com))
 - Freshservice API key
 - `uvx` installed (`pip install uv` or `brew install uv`)
+- For HTTP transport: A secure API key for MCP authentication
 
 ### Configuration
 
@@ -100,7 +112,7 @@ npx -y @smithery/cli install @effytech/freshservice_mcp --client claude
 
 2. Set up your domain and authentication details as shown below
 
-### Usage with Claude Desktop
+### Usage with Claude Desktop (stdio transport)
 
 1. Install Claude Desktop from the [official website](https://claude.ai/desktop)
 2. Add the following configuration to your `claude_desktop_config.json`:
@@ -114,12 +126,144 @@ npx -y @smithery/cli install @effytech/freshservice_mcp --client claude
     ],
     "env": {
       "FRESHSERVICE_APIKEY": "<YOUR_FRESHSERVICE_APIKEY>",
-      "FRESHSERVICE_DOMAIN": "<YOUR_FRESHSERVICE_DOMAIN>"
+      "FRESHSERVICE_DOMAIN": "<YOUR_FRESHSERVICE_DOMAIN>",
+      "MCP_TRANSPORT": "stdio"
     }
   }
 }
 ```
 **Important**: Replace `<YOUR_FRESHSERVICE_APIKEY>` with your actual API key and `<YOUR_FRESHSERVICE_DOMAIN>` with your domain (e.g., `yourcompany.freshservice.com`)
+
+## HTTP Transport (Production Deployment)
+
+For production deployments with Azure AI Foundry, cloud services, or any HTTP-based MCP client, use the HTTP transport mode.
+
+### Environment Variables
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `FRESHSERVICE_DOMAIN` | Yes | - | Your Freshservice domain (e.g., `company.freshservice.com`) |
+| `FRESHSERVICE_APIKEY` | Yes | - | Your Freshservice API key |
+| `MCP_API_KEY` | Yes* | - | API key for authenticating MCP HTTP requests |
+| `MCP_TRANSPORT` | No | `http` | Transport type: `stdio`, `http`, or `sse` |
+| `MCP_HOST` | No | `0.0.0.0` | Host to bind the HTTP server to |
+| `MCP_PORT` | No | `8000` | Port for the HTTP server |
+| `MCP_CORS_ORIGINS` | No | `*` | Allowed CORS origins (comma-separated) |
+
+*Required for production security. The server will warn if not set.
+
+### Running with HTTP Transport
+
+**Using Python directly:**
+
+```bash
+export FRESHSERVICE_DOMAIN="yourcompany.freshservice.com"
+export FRESHSERVICE_APIKEY="your-freshservice-api-key"
+export MCP_API_KEY="your-secure-mcp-api-key"
+export MCP_TRANSPORT="http"
+export MCP_PORT="8000"
+
+python -m freshservice_mcp.server
+```
+
+**Using uvx:**
+
+```bash
+MCP_TRANSPORT=http MCP_API_KEY=your-api-key uvx freshservice-mcp
+```
+
+### Docker Deployment
+
+Build and run the Docker container:
+
+```bash
+# Build the image
+docker build -t freshservice-mcp .
+
+# Run with HTTP transport
+docker run -d \
+  --name freshservice-mcp \
+  -p 8000:8000 \
+  -e FRESHSERVICE_DOMAIN="yourcompany.freshservice.com" \
+  -e FRESHSERVICE_APIKEY="your-freshservice-api-key" \
+  -e MCP_API_KEY="your-secure-mcp-api-key" \
+  -e MCP_TRANSPORT="http" \
+  freshservice-mcp
+```
+
+### Docker Compose
+
+```yaml
+version: '3.8'
+services:
+  freshservice-mcp:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      - FRESHSERVICE_DOMAIN=yourcompany.freshservice.com
+      - FRESHSERVICE_APIKEY=${FRESHSERVICE_APIKEY}
+      - MCP_API_KEY=${MCP_API_KEY}
+      - MCP_TRANSPORT=http
+      - MCP_HOST=0.0.0.0
+      - MCP_PORT=8000
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+```
+
+### HTTP Endpoints
+
+When running in HTTP mode, the following endpoints are available:
+
+| Endpoint | Description |
+|----------|-------------|
+| `/mcp` | Main MCP protocol endpoint |
+| `/health` | Health check endpoint (no auth required) |
+| `/ready` | Readiness check (validates Freshservice credentials) |
+
+### Authentication
+
+HTTP requests must include authentication via one of these methods:
+
+**Bearer Token (Recommended):**
+```
+Authorization: Bearer your-mcp-api-key
+```
+
+**X-API-Key Header:**
+```
+X-API-Key: your-mcp-api-key
+```
+
+### Azure AI Foundry Integration
+
+To connect Azure AI Foundry to your Freshservice MCP server:
+
+1. Deploy the MCP server with HTTP transport (see Docker deployment above)
+2. Ensure the server is accessible from Azure (use a public endpoint or Azure Private Link)
+3. Configure Azure AI Foundry with:
+   - **MCP Endpoint**: `https://your-server-address:8000/mcp`
+   - **Authentication**: Bearer token with your `MCP_API_KEY`
+
+**Security Recommendations for Azure:**
+- Use HTTPS via a reverse proxy (nginx, Azure Application Gateway) or Azure Front Door
+- Restrict `MCP_CORS_ORIGINS` to your Azure AI Foundry domain
+- Use Azure Key Vault for storing API keys
+- Consider Azure Private Endpoints for internal access
+
+### Production Security Checklist
+
+- [ ] Set a strong, unique `MCP_API_KEY` (minimum 32 characters recommended)
+- [ ] Use HTTPS in production (via reverse proxy or load balancer)
+- [ ] Restrict `MCP_CORS_ORIGINS` to trusted domains
+- [ ] Run container as non-root user (default in provided Dockerfile)
+- [ ] Store secrets in a secrets manager (Azure Key Vault, AWS Secrets Manager, etc.)
+- [ ] Monitor `/health` and `/ready` endpoints for availability
+- [ ] Set up log aggregation for audit trails
+- [ ] Configure network policies to restrict access
 
 ## Example Operations
 
@@ -144,8 +288,21 @@ Once configured, you can ask Claude to perform operations like:
 
 For testing purposes, you can start the server manually:
 
+**stdio mode (local testing):**
 ```bash
-uvx freshservice-mcp --env FRESHSERVICE_APIKEY=<your_api_key> --env FRESHSERVICE_DOMAIN=<your_domain>
+MCP_TRANSPORT=stdio uvx freshservice-mcp --env FRESHSERVICE_APIKEY=<your_api_key> --env FRESHSERVICE_DOMAIN=<your_domain>
+```
+
+**HTTP mode (API testing):**
+```bash
+# Start server
+MCP_TRANSPORT=http MCP_API_KEY=test-key python -m freshservice_mcp.server
+
+# Test health endpoint
+curl http://localhost:8000/health
+
+# Test MCP endpoint (requires auth)
+curl -H "Authorization: Bearer test-key" http://localhost:8000/mcp
 ```
 
 ## Troubleshooting
@@ -154,6 +311,11 @@ uvx freshservice-mcp --env FRESHSERVICE_APIKEY=<your_api_key> --env FRESHSERVICE
 - Ensure proper network connectivity to Freshservice servers
 - Check API rate limits and quotas
 - Verify the `uvx` command is available in your PATH
+- For HTTP transport issues:
+  - Check `MCP_API_KEY` is set correctly
+  - Verify firewall rules allow traffic on the configured port
+  - Check container logs: `docker logs freshservice-mcp`
+  - Test health endpoint: `curl http://localhost:8000/health`
 
 
 ## License
@@ -165,7 +327,8 @@ This MCP server is licensed under the MIT License. See the LICENSE file in the p
 - [Freshservice API Documentation](https://api.freshservice.com/)
 - [Claude Desktop Integration Guide](https://docs.anthropic.com/claude/docs/claude-desktop)
 - [MCP Protocol Specification](https://modelcontextprotocol.io/)
+- [Azure AI Foundry Documentation](https://learn.microsoft.com/en-us/azure/ai-studio/)
 
 ---
 
-<p align="center">Built with ❤️ by effy</p>
+<p align="center">Built with love by effy</p>
